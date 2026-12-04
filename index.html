@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>Warfare</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- МЕНЮ -->
+<div id="menu">
+  <h1>⚔ WARFARE</h1>
+  <p class="sub">ВЫБЕРИТЕ СТОРОНУ</p>
+  <div class="side-select">
+    <button class="side-btn alpha" onclick="startGame('ALPHA')">🔵 АЛЬФА</button>
+    <button class="side-btn omega" onclick="startGame('OMEGA')">🔴 ОМЕГА</button>
+  </div>
+  <p style="color:#555; font-size:0.75rem">WASD — движение &nbsp;|&nbsp; Мышь — прицел &nbsp;|&nbsp; ЛКМ — огонь &nbsp;|&nbsp; R — перезарядка<br>F — команда отряду &nbsp;|&nbsp; G — позиция &nbsp;|&nbsp; Tab — карта</p>
+</div>
+
+<!-- HUD -->
+<div id="hud">
+  <div id="side-indicator"></div>
+  <div id="kill-feed"></div>
+</div>
+
+<div id="health-bar-wrap" style="display:none">
+  <div id="health-label">HP</div>
+  <div id="health-bar"><div id="health-fill" style="width:100%"></div></div>
+</div>
+
+<div id="ammo-display" style="display:none">АК-47 &nbsp;<span id="ammo-count">30</span>/90</div>
+
+<canvas id="minimap" width="120" height="120" style="display:none"></canvas>
+
+<svg id="crosshair" width="30" height="30" style="display:none">
+  <line x1="15" y1="0" x2="15" y2="11" stroke="rgba(255,255,255,0.8)" stroke-width="1.5"/>
+  <line x1="15" y1="19" x2="15" y2="30" stroke="rgba(255,255,255,0.8)" stroke-width="1.5"/>
+  <line x1="0" y1="15" x2="11" y2="15" stroke="rgba(255,255,255,0.8)" stroke-width="1.5"/>
+  <line x1="19" y1="15" x2="30" y2="15" stroke="rgba(255,255,255,0.8)" stroke-width="1.5"/>
+  <circle cx="15" cy="15" r="2" fill="rgba(255,255,255,0.6)"/>
+</svg>
+
+<div id="wave-info"></div>
+<div id="controls-hint" style="display:none">F — следовать &nbsp;|&nbsp; G — позиция &nbsp;|&nbsp; R — перезарядка</div>
+
+<div id="surrender-modal">
+  <h3>🏳 ПРОТИВНИК СДАЁТСЯ</h3>
+  <p style="margin-bottom:12px;color:#aaa;font-size:0.85rem">Принять сдачу?</p>
+  <button onclick="acceptSurrender()">✅ Принять</button>
+  <button onclick="document.getElementById('surrender-modal').style.display='none'">❌ Отказать</button>
+</div>
+
+<canvas id="gameCanvas"></canvas>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="game.js"></script>
+</body>
+</html>
