@@ -1,0 +1,11 @@
+{
+  "appId": "com.warfare.game",
+  "appName": "Warfare",
+  "webDir": ".",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": true
+  }
+}
