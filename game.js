@@ -1,811 +1,651 @@
 'use strict';
 
-let scene, camera, renderer, clock;
+// ================================================================
+// WARFARE FPS v2.0 - Full AI + Squad System + Blood + Minimap
+// ================================================================
+
+let scene, camera, renderer;
 let player, playerSide = 'ALPHA';
 let allies = [], enemies = [];
-let bullets = [], bloodParticles = [], explosions = [];
-let map = { width: 200, height: 200 };
-let keys = {}, mouseX = 0, mouseY = 0;
-let playerHP = 100, ammo = 30, ammoReserve = 90;
-let isReloading = false, reloadTime = 0;
-let waveNumber = 0, gameRunning = false;
-let minimapCanvas, minimapCtx;
-let coverObjects = [], trees = [];
-let surrenderTimer = null;
-const ENEMY_COUNT_PER_WAVE = 8;
-const ALLY_COUNT = 4;
-const SHOOT_COOLDOWN = 0.1;
-let shootTimer = 0;
-let squadCommand = 'follow'; // 'follow' | 'hold'
-let holdPosition = null;
+let bullets = [], bloodParticles = [];
+let mapObjects = [];
+let squadCommand = 'follow';
+let keys = {};
+let hp = 100, maxHp = 100;
+let ammo = 30, maxAmmo = 30, reserve = 270;
+let kills = 0, allyKills = 0;
+let lastShot = 0, reloading = false;
+let pitch = 0, yaw = 0;
+let gameActive = false;
+let surrenderPending = null;
+let minimapCtx = null;
+const MAP_SIZE = 200;
 
-// ---- ЗАПУСК ----
 function startGame(side) {
   playerSide = side;
   document.getElementById('menu').style.display = 'none';
-  showHUD();
-  initThree();
-  buildMap();
-  spawnPlayer();
-  spawnAllies();
-  spawnWave();
-  gameRunning = true;
-  animate();
-  document.addEventListener('keydown', onKey);
-  document.addEventListener('keyup', onKeyUp);
-  document.getElementById('gameCanvas').addEventListener('click', () => {
-    document.getElementById('gameCanvas').requestPointerLock();
-  });
-  document.addEventListener('mousemove', onMouseMove);
-  document.addEventListener('mousedown', onMouseDown);
-  updateSideIndicator();
-}
-
-function showHUD() {
   document.getElementById('hud').style.display = 'block';
   document.getElementById('health-bar-wrap').style.display = 'block';
   document.getElementById('ammo-display').style.display = 'block';
   document.getElementById('minimap').style.display = 'block';
   document.getElementById('crosshair').style.display = 'block';
   document.getElementById('controls-hint').style.display = 'block';
-  minimapCanvas = document.getElementById('minimap');
-  minimapCtx = minimapCanvas.getContext('2d');
+  document.getElementById('side-indicator').innerHTML =
+    `<span style="color:${side==='ALPHA'?'#00aaff':'#ff3333'};letter-spacing:2px;font-family:Courier New">&#9641; ${side}</span>`;
+  initThreeJS();
 }
 
-function updateSideIndicator() {
-  const el = document.getElementById('side-indicator');
-  if (playerSide === 'ALPHA') {
-    el.style.color = '#2196F3';
-    el.style.borderColor = '#2196F3';
-    el.textContent = '🔵 АЛЬФА';
-  } else {
-    el.style.color = '#e63946';
-    el.style.borderColor = '#e63946';
-    el.textContent = '🔴 ОМЕГА';
-  }
-}
-
-// ---- THREE.JS ИНИЦИАЛИЗАЦИЯ ----
-function initThree() {
+function initThreeJS() {
   scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x87CEEB);
-  scene.fog = new THREE.Fog(0x87CEEB, 30, 120);
+  scene.background = new THREE.Color(0x87ceeb);
+  scene.fog = new THREE.Fog(0x87ceeb, 50, 160);
 
-  camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 500);
-  camera.position.set(0, 1.7, 0);
+  camera = new THREE.PerspectiveCamera(75, window.innerWidth/window.innerHeight, 0.1, 300);
 
-  renderer = new THREE.WebGLRenderer({ canvas: document.getElementById('gameCanvas'), antialias: false });
+  renderer = new THREE.WebGLRenderer({ antialias: true });
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.shadowMap.enabled = true;
+  document.body.appendChild(renderer.domElement);
+  renderer.domElement.style.position = 'fixed';
+  renderer.domElement.style.top = '0';
+  renderer.domElement.style.left = '0';
+  renderer.domElement.style.zIndex = '1';
 
-  // Свет
-  const ambient = new THREE.AmbientLight(0xffffff, 0.6);
-  scene.add(ambient);
-  const sun = new THREE.DirectionalLight(0xfff5cc, 1.2);
-  sun.position.set(50, 100, 50);
-  sun.castShadow = true;
-  scene.add(sun);
+  const amb = new THREE.AmbientLight(0xffffff, 0.6);
+  scene.add(amb);
+  const dir = new THREE.DirectionalLight(0xffffff, 1.0);
+  dir.position.set(50, 100, 50);
+  dir.castShadow = true;
+  scene.add(dir);
 
-  clock = new THREE.Clock();
+  buildMap();
+  spawnPlayer();
+  spawnAllies(5);
+  spawnEnemies(15);
+
+  minimapCtx = document.getElementById('minimap').getContext('2d');
+
+  document.addEventListener('click', () => {
+    if (gameActive) renderer.domElement.requestPointerLock();
+  });
+  document.addEventListener('mousemove', onMouseMove);
+  document.addEventListener('keydown', e => {
+    keys[e.code] = true;
+    if (e.code === 'KeyR' && !reloading) reload();
+    if (e.code === 'KeyF') fire();
+    if (e.code === 'KeyG') showCommandMenu();
+    if (e.code === 'Tab') { e.preventDefault(); showStats(); }
+  });
+  document.addEventListener('keyup', e => { delete keys[e.code]; });
+  document.addEventListener('click', e => {
+    if (gameActive && e.target === renderer.domElement) fire();
+  });
+
   window.addEventListener('resize', () => {
-    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.aspect = window.innerWidth/window.innerHeight;
     camera.updateProjectionMatrix();
     renderer.setSize(window.innerWidth, window.innerHeight);
   });
+
+  gameActive = true;
+  animate();
 }
 
-// ---- КАРТА ----
 function buildMap() {
-  // Земля
-  const groundGeo = new THREE.PlaneGeometry(map.width, map.height);
-  const groundMat = new THREE.MeshLambertMaterial({ color: 0x4a7c3f });
+  // Ground - green field
+  const groundGeo = new THREE.PlaneGeometry(MAP_SIZE, MAP_SIZE, 20, 20);
+  const groundMat = new THREE.MeshLambertMaterial({ color: 0x4a7b3f });
   const ground = new THREE.Mesh(groundGeo, groundMat);
   ground.rotation.x = -Math.PI / 2;
   ground.receiveShadow = true;
   scene.add(ground);
 
-  // Поле (жёлтые полосы)
-  for (let i = 0; i < 20; i++) {
-    const geo = new THREE.PlaneGeometry(2, map.height);
-    const mat = new THREE.MeshLambertMaterial({ color: 0x8B7355, transparent: true, opacity: 0.3 });
-    const strip = new THREE.Mesh(geo, mat);
-    strip.rotation.x = -Math.PI / 2;
-    strip.position.set(-map.width/2 + i * 10 + Math.random()*4, 0.01, 0);
-    scene.add(strip);
-  }
-
-  // Окопы
-  spawnTrenches();
-  // Укрытия
-  spawnCovers();
-  // Лес
-  spawnForest();
-  // Границы
-  spawnBorders();
-}
-
-function spawnTrenches() {
-  const trenchPositions = [
-    { x: -20, z: 10, rot: 0 },
-    { x: 20, z: -15, rot: Math.PI/4 },
-    { x: 0, z: 30, rot: Math.PI/2 },
-    { x: -35, z: -20, rot: 0 },
-    { x: 35, z: 20, rot: Math.PI/3 }
+  // Trenches (dark brown dug-in rectangles)
+  const trenchPos = [
+    { x: -20, z: 0, w: 5, l: 40 },
+    { x: 20, z: -10, w: 5, l: 40 },
+    { x: 0, z: 30, w: 40, l: 5 },
+    { x: -35, z: -30, w: 4, l: 30 },
+    { x: 40, z: 25, w: 4, l: 25 },
   ];
-  trenchPositions.forEach(t => {
-    const geo = new THREE.BoxGeometry(12, 0.6, 2);
-    const mat = new THREE.MeshLambertMaterial({ color: 0x5C4033 });
-    const trench = new THREE.Mesh(geo, mat);
-    trench.position.set(t.x, -0.3, t.z);
-    trench.rotation.y = t.rot;
-    scene.add(trench);
-    // Земляной бруствер
-    const wall = new THREE.Mesh(
-      new THREE.BoxGeometry(12, 1, 1),
-      new THREE.MeshLambertMaterial({ color: 0x6B4F3A })
-    );
-    wall.position.set(t.x, 0.3, t.z + 1.5);
-    wall.rotation.y = t.rot;
-    scene.add(wall);
-    coverObjects.push(wall);
+  trenchPos.forEach(t => {
+    const geo = new THREE.BoxGeometry(t.w, 1.2, t.l);
+    const mat = new THREE.MeshLambertMaterial({ color: 0x6b4c23 });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set(t.x, -0.6, t.z);
+    scene.add(mesh);
+    mapObjects.push({ mesh, type: 'trench', pos: { x: t.x, z: t.z } });
   });
-}
 
-function spawnCovers() {
-  const positions = [
-    {x:10, z:5}, {x:-15, z:-10}, {x:25, z:-5},
-    {x:-5, z:20}, {x:40, z:0}, {x:-40, z:15},
-    {x:15, z:-30}, {x:-25, z:30}, {x:0, z:-40},
-    {x:30, z:35}, {x:-30, z:-35}
+  // Cover objects - sandbags/walls
+  const coverPos = [
+    { x: -15, z: -15 }, { x: 15, z: -15 }, { x: 0, z: -25 },
+    { x: -30, z: 10 }, { x: 30, z: 10 }, { x: -10, z: 20 },
+    { x: 10, z: 20 }, { x: -25, z: -5 }, { x: 25, z: -5 },
+    { x: 0, z: -40 }, { x: -45, z: 0 }, { x: 45, z: 0 },
   ];
-  positions.forEach(p => {
-    // Случайно: ящик или стена
-    const isWall = Math.random() > 0.5;
-    let geo, mat;
-    if (isWall) {
-      geo = new THREE.BoxGeometry(6 + Math.random()*4, 1.5, 0.8);
-      mat = new THREE.MeshLambertMaterial({ color: 0x888888 });
-    } else {
-      geo = new THREE.BoxGeometry(1.5, 1.2, 1.5);
-      mat = new THREE.MeshLambertMaterial({ color: 0x8B6914 });
-    }
-    const cover = new THREE.Mesh(geo, mat);
-    cover.position.set(p.x + (Math.random()-0.5)*6, 0.75, p.z + (Math.random()-0.5)*6);
-    cover.rotation.y = Math.random() * Math.PI;
-    cover.castShadow = true;
-    scene.add(cover);
-    coverObjects.push(cover);
+  coverPos.forEach(c => {
+    const w = 2 + Math.random()*2;
+    const h = 1.2 + Math.random()*0.8;
+    const d = 2 + Math.random()*2;
+    const geo = new THREE.BoxGeometry(w, h, d);
+    const mat = new THREE.MeshLambertMaterial({ color: 0x887050 });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set(c.x, h/2, c.z);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    scene.add(mesh);
+    mapObjects.push({ mesh, type: 'cover', pos: { x: c.x, z: c.z }, w, d });
   });
-}
 
-function spawnForest() {
-  for (let i = 0; i < 40; i++) {
-    const x = (Math.random() - 0.5) * 180;
-    const z = (Math.random() - 0.5) * 180;
-    // Ствол
-    const trunk = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.2, 0.3, 3, 6),
-      new THREE.MeshLambertMaterial({ color: 0x5C3A1E })
-    );
-    trunk.position.set(x, 1.5, z);
+  // Forest trees
+  for (let i = 0; i < 60; i++) {
+    const x = (Math.random() - 0.5) * MAP_SIZE * 0.9;
+    const z = (Math.random() - 0.5) * MAP_SIZE * 0.9;
+    if (Math.abs(x) < 30 && Math.abs(z) < 30) continue;
+    const trunkGeo = new THREE.CylinderGeometry(0.2, 0.4, 3.5, 6);
+    const trunkMat = new THREE.MeshLambertMaterial({ color: 0x4d2600 });
+    const trunk = new THREE.Mesh(trunkGeo, trunkMat);
+    trunk.position.set(x, 1.75, z);
     scene.add(trunk);
-    // Крона
-    const crown = new THREE.Mesh(
-      new THREE.ConeGeometry(1.5, 4, 7),
-      new THREE.MeshLambertMaterial({ color: 0x1a5c1a })
-    );
-    crown.position.set(x, 5, z);
-    scene.add(crown);
-    trees.push({ x, z, r: 1.5 });
+    const leafGeo = new THREE.ConeGeometry(1.8, 4, 6);
+    const leafMat = new THREE.MeshLambertMaterial({ color: 0x1a5220 });
+    const leaf = new THREE.Mesh(leafGeo, leafMat);
+    leaf.position.set(x, 5.5, z);
+    scene.add(leaf);
+    mapObjects.push({ mesh: trunk, type: 'tree', pos: { x, z }, w: 1, d: 1 });
   }
 }
 
-function spawnBorders() {
-  const h = 3, w = map.width;
-  [[0,w/2],[Math.PI,-(w/2)],[Math.PI/2,0],[-Math.PI/2,0]].forEach(([rot, pos]) => {
-    const wall = new THREE.Mesh(
-      new THREE.BoxGeometry(w, h, 1),
-      new THREE.MeshLambertMaterial({ color: 0x555555 })
-    );
-    wall.rotation.y = rot;
-    if (Math.abs(rot) < 0.1 || Math.abs(rot-Math.PI) < 0.1) {
-      wall.position.set(pos, h/2, 0);
-    } else {
-      wall.position.set(0, h/2, pos > 0 ? w/2 : -w/2);
-    }
-    scene.add(wall);
-  });
-}
-
-// ---- ИГРОК ----
-function spawnPlayer() {
-  player = {
-    mesh: null,
-    x: 0, y: 0, z: 0,
-    yaw: 0, pitch: 0,
-    speed: 6,
-    hp: 100,
-    alive: true
-  };
-  camera.position.set(player.x, 1.7, player.z);
-}
-
-// ---- СОЮЗНИКИ ----
-function spawnAllies() {
-  const color = playerSide === 'ALPHA' ? 0x2196F3 : 0xe63946;
-  for (let i = 0; i < ALLY_COUNT; i++) {
-    const ally = createDummy(color);
-    ally.mesh.position.set(
-      player.x + (Math.random()-0.5)*6,
-      0,
-      player.z + (Math.random()-0.5)*6
-    );
-    ally.state = 'follow';
-    ally.holdPos = null;
-    ally.fireTimer = Math.random() * 2;
-    ally.hp = 100;
-    ally.alive = true;
-    ally.side = playerSide;
-    allies.push(ally);
-    scene.add(ally.mesh);
-  }
-}
-
-function createDummy(color) {
-  const group = new THREE.Group();
-  // Тело (квадратное)
+function makeDummy(color) {
+  const g = new THREE.Group();
+  // Body
   const body = new THREE.Mesh(
     new THREE.BoxGeometry(0.5, 0.7, 0.3),
     new THREE.MeshLambertMaterial({ color })
   );
-  body.position.y = 0.9;
-  group.add(body);
-  // Голова
+  body.position.y = 0.75;
+  g.add(body);
+  // Head
   const head = new THREE.Mesh(
-    new THREE.BoxGeometry(0.4, 0.4, 0.4),
-    new THREE.MeshLambertMaterial({ color })
+    new THREE.BoxGeometry(0.3, 0.3, 0.3),
+    new THREE.MeshLambertMaterial({ color: 0xffcc99 })
   );
-  head.position.y = 1.5;
-  group.add(head);
-  // Ноги
+  head.position.y = 1.25;
+  g.add(head);
+  // Legs
   [-0.15, 0.15].forEach(ox => {
     const leg = new THREE.Mesh(
-      new THREE.BoxGeometry(0.18, 0.5, 0.18),
-      new THREE.MeshLambertMaterial({ color: 0x222222 })
+      new THREE.BoxGeometry(0.2, 0.5, 0.2),
+      new THREE.MeshLambertMaterial({ color })
     );
     leg.position.set(ox, 0.25, 0);
-    group.add(leg);
+    g.add(leg);
   });
-  // Руки
-  [-0.35, 0.35].forEach(ox => {
+  // Arms
+  [-0.4, 0.4].forEach(ox => {
     const arm = new THREE.Mesh(
       new THREE.BoxGeometry(0.15, 0.5, 0.15),
       new THREE.MeshLambertMaterial({ color })
     );
-    arm.position.set(ox, 0.9, 0);
-    group.add(arm);
+    arm.position.set(ox, 0.75, 0);
+    g.add(arm);
   });
-  group.position.y = 0;
-  return { mesh: group, hp: 100, alive: true };
+  // Gun (AK shape)
+  const gun = new THREE.Mesh(
+    new THREE.BoxGeometry(0.08, 0.08, 0.5),
+    new THREE.MeshLambertMaterial({ color: 0x222222 })
+  );
+  gun.position.set(0.35, 0.75, -0.3);
+  g.add(gun);
+  g.castShadow = true;
+  return g;
 }
 
-// ---- ВОЛНЫ ВРАГОВ ----
-function spawnWave() {
-  waveNumber++;
-  showWaveText('ВОЛНА ' + waveNumber);
-  const count = ENEMY_COUNT_PER_WAVE + (waveNumber - 1) * 3;
-  const enemyColor = playerSide === 'ALPHA' ? 0xe63946 : 0x2196F3;
-  for (let i = 0; i < count; i++) {
-    const enemy = createDummy(enemyColor);
-    // Спавн на краях карты
-    const side = Math.floor(Math.random() * 4);
-    let sx, sz;
-    if (side === 0) { sx = (Math.random()-0.5)*map.width; sz = -map.height/2 + 10; }
-    else if (side === 1) { sx = (Math.random()-0.5)*map.width; sz = map.height/2 - 10; }
-    else if (side === 2) { sx = -map.width/2 + 10; sz = (Math.random()-0.5)*map.height; }
-    else { sx = map.width/2 - 10; sz = (Math.random()-0.5)*map.height; }
-    enemy.mesh.position.set(sx, 0, sz);
-    enemy.state = 'advance'; // advance | cover | retreat | surrender
-    enemy.targetCover = null;
-    enemy.fireTimer = Math.random() * 3;
-    enemy.retreatTimer = 0;
-    enemy.surrenderTimer = 0;
-    enemy.side = playerSide === 'ALPHA' ? 'OMEGA' : 'ALPHA';
-    enemies.push(enemy);
-    scene.add(enemy.mesh);
+function spawnPlayer() {
+  player = { pos: { x: 0, y: 1.6, z: 10 }, hp: 100 };
+  camera.position.set(0, 1.6, 10);
+}
+
+function spawnAllies(number) {
+  for (let i = 0; i < number; i++) {
+    const color = playerSide === 'ALPHA' ? 0x0066ff : 0xff2200;
+    const mesh = makeDummy(color);
+    mesh.position.set(
+      player.pos.x + (Math.random() - 0.5) * 8,
+      0,
+      player.pos.z + (Math.random() - 0.5) * 8
+    );
+    scene.add(mesh);
+    allies.push({
+      mesh,
+      hp: 100,
+      state: 'follow',
+      holdPos: null,
+      shootCooldown: Math.random() * 2,
+      spreadOffset: { x: (Math.random()-0.5)*12, z: (Math.random()-0.5)*12 }
+    });
   }
 }
 
-function showWaveText(text) {
-  const el = document.getElementById('wave-info');
-  el.textContent = text;
-  el.style.opacity = 1;
-  setTimeout(() => { el.style.opacity = 0; }, 2500);
-}
-
-// ---- УПРАВЛЕНИЕ ----
-function onKey(e) {
-  keys[e.code] = true;
-  if (e.code === 'KeyR' && !isReloading && ammo < 30) startReload();
-  if (e.code === 'KeyF') { squadCommand = 'follow'; addKillFeed('📢 КОМАНДА: Следовать за мной'); }
-  if (e.code === 'KeyG') {
-    squadCommand = 'hold';
-    holdPosition = { x: camera.position.x, z: camera.position.z };
-    addKillFeed('📢 КОМАНДА: Занять позицию');
+function spawnEnemies(number) {
+  for (let i = 0; i < number; i++) {
+    const color = playerSide === 'ALPHA' ? 0xff2200 : 0x0066ff;
+    const mesh = makeDummy(color);
+    const angle = Math.random() * Math.PI * 2;
+    const r = 50 + Math.random() * 40;
+    const eX = Math.cos(angle) * r;
+    const eZ = Math.sin(angle) * r;
+    mesh.position.set(eX, 0, eZ);
+    scene.add(mesh);
+    enemies.push({
+      mesh,
+      hp: 100,
+      state: 'advance',
+      shootCooldown: Math.random() * 3,
+      surrendered: false
+    });
   }
 }
-function onKeyUp(e) { keys[e.code] = false; }
+
+function spawnBlood(x, y, z) {
+  for (let i = 0; i < 12; i++) {
+    const geo = new THREE.SphereGeometry(0.06 + Math.random() * 0.08, 3, 3);
+    const mat = new THREE.MeshBasicMaterial({ color: 0xcc0000, transparent: true, opacity: 1 });
+    const m = new THREE.Mesh(geo, mat);
+    m.position.set(x, y, z);
+    scene.add(m);
+    bloodParticles.push({
+      mesh: m,
+      vel: {
+        x: (Math.random()-0.5) * 0.2,
+        y: Math.random() * 0.2,
+        z: (Math.random()-0.5) * 0.2
+      },
+      life: 1.0
+    });
+  }
+}
+
+function fire() {
+  if (!gameActive || reloading) return;
+  if (ammo <= 0) { reload(); return; }
+  const now = Date.now();
+  if (now - lastShot < 100) return;
+  lastShot = now;
+  ammo--;
+  updateHUD();
+
+  const dir = new THREE.Vector3(0, 0, -1);
+  dir.applyQuaternion(camera.quaternion);
+
+  const ray = new THREE.Raycaster(camera.position.clone(), dir, 0, 200);
+  const targets = enemies.map(e => e.mesh);
+  const hits = ray.intersectObjects(targets, true);
+  if (hits.length) {
+    const hit = hits[0];
+    const enemy = enemies.find(e =>
+      hit.object.parent === e.mesh || hit.object === e.mesh
+    );
+    if (enemy && !enemy.surrendered) {
+      enemy.hp -= 25 + Math.random() * 10;
+      spawnBlood(hit.point.x, hit.point.y, hit.point.z);
+      if (enemy.hp <= 0) killEnemy(enemy);
+    }
+  }
+}
+
+function reload() {
+  if (reloading || reserve <= 0) return;
+  reloading = true;
+  document.getElementById('wave-info').innerHTML =
+    '<span style="color:#ffc800">&#9654; ПЕРЕЗАРЯДКА...</span>';
+  setTimeout(() => {
+    const need = maxAmmo - ammo;
+    const take = Math.min(need, reserve);
+    ammo += take;
+    reserve -= take;
+    reloading = false;
+    updateHUD();
+    document.getElementById('wave-info').innerHTML = '';
+  }, 2200);
+}
+
+function killEnemy(enemy) {
+  spawnBlood(enemy.mesh.position.x, 1, enemy.mesh.position.z);
+  scene.remove(enemy.mesh);
+  enemies.splice(enemies.indexOf(enemy), 1);
+  kills++;
+  addKillfeed('Вы', 'врага', '#ff3333');
+  updateHUD();
+  if (enemies.length === 0) victory();
+}
+
+function addKillfeed(killer, victim, color) {
+  const kf = document.getElementById('kill-feed');
+  const e = document.createElement('div');
+  e.style.cssText = `color:${color};font-family:Courier New;font-size:11px;margin-bottom:2px;`;
+  e.textContent = `★ ${killer} → ${victim}`;
+  kf.appendChild(e);
+  setTimeout(() => { e.style.opacity = '0'; e.style.transition = 'opacity 1s'; }, 2000);
+  setTimeout(() => { if (kf.contains(e)) kf.removeChild(e); }, 3100);
+}
+
+function updateHUD() {
+  document.getElementById('health-fill').style.width = (hp/maxHp*100) + '%';
+  document.getElementById('ammo-count').textContent = `${ammo} / ${reserve}`;
+}
+
+function showCommandMenu() {
+  const existing = document.getElementById('cmd-popup');
+  if (existing) { existing.remove(); return; }
+  const m = document.createElement('div');
+  m.id = 'cmd-popup';
+  m.style.cssText = 'position:fixed;top:30%;left:50%;transform:translateX(-50%);background:rgba(0,0,0,0.85);padding:16px;color:#fff;font-family:Courier New;font-size:14px;border:1px solid #555;z-index:999;';
+  m.innerHTML = `
+    <div style="margin-bottom:12px;letter-spacing:2px">КОМАНДА ОТРЯДУ</div>
+    <button style="display:block;margin:8px 0;padding:6px 20px;border:1px solid #555;background:transparent;color:#fff;font-family:Courier New;cursor:pointer" onclick="cmd('follow');document.getElementById('cmd-popup').remove()">&#128330; СЛЕДОВАТЬ</button>
+    <button style="display:block;margin:8px 0;padding:6px 20px;border:1px solid #555;background:transparent;color:#fff;font-family:Courier New;cursor:pointer" onclick="cmd('hold');document.getElementById('cmd-popup').remove()">&#10039; ЗАНЯТЬ ПОЗИЦИЮ</button>
+    <button style="display:block;margin:8px 0;padding:6px 20px;border:1px solid #555;background:transparent;color:#fff;font-family:Courier New;cursor:pointer" onclick="cmd('spread');document.getElementById('cmd-popup').remove()">&#10024; РАССЫПАТЬСЯ</button>
+  `;
+  document.body.appendChild(m);
+  setTimeout(() => { if (m.parentNode) m.remove(); }, 6000);
+}
+
+function cmd(type) {
+  squadCommand = type;
+  allies.forEach(a => {
+    a.state = type;
+    if (type === 'hold') {
+      a.holdPos = { x: a.mesh.position.x, z: a.mesh.position.z };
+    }
+  });
+}
 
 function onMouseMove(e) {
-  if (document.pointerLockElement === document.getElementById('gameCanvas')) {
-    player.yaw -= e.movementX * 0.002;
-    player.pitch -= e.movementY * 0.002;
-    player.pitch = Math.max(-Math.PI/3, Math.min(Math.PI/3, player.pitch));
+  if (!gameActive) return;
+  const sensitivity = 0.002;
+  if (document.pointerLockElement) {
+    yaw -= e.movementX * sensitivity;
+    pitch -= e.movementY * sensitivity;
+    pitch = Math.max(-Math.PI / 3, Math.min(Math.PI / 3, pitch));
   }
 }
 
-function onMouseDown(e) {
-  if (e.button === 0) shoot();
+function movePlayer(dt) {
+  const speed = 8.0;
+  const fwd = new THREE.Vector3();
+  camera.getWorldDirection(fwd);
+  fwd.y = 0;
+  fwd.normalize();
+  const right = new THREE.Vector3();
+  right.crossVectors(fwd, new THREE.Vector3(0, 1, 0));
+
+  if (keys['KeyW'] || keys['ArrowUp'])    camera.position.addScaledVector(fwd,  speed * dt);
+  if (keys['KeyS'] || keys['ArrowDown'])  camera.position.addScaledVector(fwd, -speed * dt);
+  if (keys['KeyA'] || keys['ArrowLeft'])  camera.position.addScaledVector(right, -speed * dt);
+  if (keys['KeyD'] || keys['ArrowRight']) camera.position.addScaledVector(right,  speed * dt);
+
+  camera.position.x = Math.max(-MAP_SIZE/2, Math.min(MAP_SIZE/2, camera.position.x));
+  camera.position.z = Math.max(-MAP_SIZE/2, Math.min(MAP_SIZE/2, camera.position.z));
+  camera.position.y = 1.6;
+
+  camera.rotation.order = 'YXZ';
+  camera.rotation.y = yaw;
+  camera.rotation.x = pitch;
+
+  player.pos = { x: camera.position.x, y: camera.position.y, z: camera.position.z };
 }
 
-// ---- СТРЕЛЬБА ----
-function shoot() {
-  if (!gameRunning || isReloading || ammo <= 0) return;
-  if (shootTimer > 0) return;
-  ammo--;
-  shootTimer = SHOOT_COOLDOWN;
-  updateAmmoDisplay();
-  // Звук (визуальная отдача)
-  camera.position.z += Math.sin(player.yaw) * -0.05;
-  camera.position.x += Math.cos(player.yaw) * -0.05;
+function updateAllies(dt) {
+  const speed = 3.5;
+  allies.forEach((a, idx) => {
+    if (a.hp <= 0) return;
+    let tx = player.pos.x, tz = player.pos.z;
+    if (a.state === 'follow') {
+      tx = player.pos.x + (idx%3 - 1) * 3.5;
+      tz = player.pos.z + 4 + Math.floor(idx/3) * 3;
+    } else if (a.state === 'hold' && a.holdPos) {
+      tx = a.holdPos.x; tz = a.holdPos.z;
+    } else if (a.state === 'spread') {
+      tx = player.pos.x + a.spreadOffset.x;
+      tz = player.pos.z + a.spreadOffset.z;
+    }
+    const dx = tx - a.mesh.position.x;
+    const dz = tz - a.mesh.position.z;
+    const dist = Math.sqrt(dx*dx + dz*dz);
+    if (dist > 1.5) {
+      a.mesh.position.x += dx/dist * speed * dt;
+      a.mesh.position.z += dz/dist * speed * dt;
+    }
 
-  // Пуля
-  const dir = new THREE.Vector3();
-  camera.getWorldDirection(dir);
-  spawnBullet(camera.position.clone(), dir, 'player');
-
-  if (ammo <= 0) startReload();
-}
-
-function startReload() {
-  if (isReloading || ammoReserve <= 0) return;
-  isReloading = true;
-  reloadTime = 2.5;
-  addKillFeed('🔄 Перезарядка...');
-}
-
-function spawnBullet(pos, dir, owner) {
-  const geo = new THREE.SphereGeometry(0.05, 4, 4);
-  const mat = new THREE.MeshBasicMaterial({ color: owner === 'player' ? 0xFFFF00 : 0xFF4444 });
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.position.copy(pos);
-  scene.add(mesh);
-  bullets.push({ mesh, dir: dir.clone(), speed: 60, owner, alive: true, traveled: 0 });
-}
-
-// ---- КРОВЬ ----
-function spawnBlood(pos) {
-  for (let i = 0; i < 8; i++) {
-    const geo = new THREE.SphereGeometry(0.06, 3, 3);
-    const mat = new THREE.MeshBasicMaterial({ color: 0xCC0000 });
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.position.copy(pos);
-    scene.add(mesh);
-    const vel = new THREE.Vector3(
-      (Math.random()-0.5)*4,
-      Math.random()*3,
-      (Math.random()-0.5)*4
-    );
-    bloodParticles.push({ mesh, vel, life: 0.6, alive: true });
-  }
-}
-
-// ---- ВЗРЫВ (для эффекта попадания) ----
-function spawnHitEffect(pos) {
-  for (let i = 0; i < 5; i++) {
-    const geo = new THREE.SphereGeometry(0.08, 3, 3);
-    const mat = new THREE.MeshBasicMaterial({ color: 0xFF8800 });
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.position.copy(pos);
-    scene.add(mesh);
-    const vel = new THREE.Vector3(
-      (Math.random()-0.5)*2,
-      Math.random()*2,
-      (Math.random()-0.5)*2
-    );
-    bloodParticles.push({ mesh, vel, life: 0.3, alive: true });
-  }
-}
-
-// ---- ИИ ВРАГОВ ----
-function updateEnemyAI(enemy, dt, aliveAllies, playerPos) {
-  if (!enemy.alive) return;
-
-  const epos = enemy.mesh.position;
-  const distToPlayer = epos.distanceTo(playerPos);
-  const aliveEnemies = enemies.filter(e => e.alive).length;
-  const totalForce = aliveEnemies + aliveAllies.length;
-
-  // Сдача если меньшинство
-  if (aliveEnemies < 2 && Math.random() < 0.001) {
-    enemy.state = 'surrender';
-    triggerSurrender(enemy);
-    return;
-  }
-
-  enemy.fireTimer -= dt;
-
-  if (enemy.state === 'advance') {
-    // Двигаться к игроку, но оставаться на дистанции
-    const idealDist = 20 + Math.random() * 15;
-    if (distToPlayer > idealDist) {
-      moveToward(enemy.mesh, playerPos, 2.5 * dt);
-    } else {
-      // Занять укрытие
-      const cover = findNearestCover(epos);
-      if (cover) {
-        enemy.targetCover = cover;
-        enemy.state = 'cover';
+    // Ally shoots nearest enemy
+    if (enemies.length === 0) return;
+    a.shootCooldown -= dt;
+    if (a.shootCooldown <= 0) {
+      let nearest = null, nearDist = Infinity;
+      enemies.forEach(e => {
+        const edx = e.mesh.position.x - a.mesh.position.x;
+        const edz = e.mesh.position.z - a.mesh.position.z;
+        const ed = Math.sqrt(edx**2 + edz**2);
+        if (ed < nearDist && ed < 60) { nearDist = ed; nearest = e; }
+      });
+      if (nearest) {
+        nearest.hp -= 12 + Math.random() * 10;
+        spawnBlood(nearest.mesh.position.x, 1.0, nearest.mesh.position.z);
+        if (nearest.hp <= 0) {
+          scene.remove(nearest.mesh);
+          enemies.splice(enemies.indexOf(nearest), 1);
+          allyKills++;
+          addKillfeed('Союзник', 'врага', '#00aaff');
+          if (enemies.length === 0) victory();
+        }
       }
+      a.shootCooldown = 1.5 + Math.random();
     }
-    // Стрелять
-    if (enemy.fireTimer <= 0 && distToPlayer < 50) {
-      enemyShoot(enemy, playerPos);
-      enemy.fireTimer = 1.5 + Math.random() * 1.5;
-    }
-  } else if (enemy.state === 'cover') {
-    // Прячется за укрытием и стреляет
-    if (enemy.targetCover) {
-      const coverPos = enemy.targetCover.position.clone();
-      coverPos.y = 0;
-      const distToCover = epos.distanceTo(coverPos);
-      if (distToCover > 2) {
-        moveToward(enemy.mesh, coverPos, 3 * dt);
-      }
-    }
-    // Периодически высовываться и стрелять
-    if (enemy.fireTimer <= 0 && distToPlayer < 60) {
-      enemyShoot(enemy, playerPos);
-      enemy.fireTimer = 2 + Math.random() * 2;
-    }
-    // Если враг слишком близко — отступить
-    if (distToPlayer < 10) enemy.state = 'retreat';
-    // Если преимущество на нашей стороне — атаковать
-    if (aliveEnemies > aliveAllies.length + 1) enemy.state = 'advance';
-  } else if (enemy.state === 'retreat') {
-    // Отступление с перестрелкой
-    const away = epos.clone().sub(playerPos).normalize();
-    enemy.mesh.position.addScaledVector(away, 4 * dt);
-    enemy.mesh.position.clamp(
-      new THREE.Vector3(-map.width/2, 0, -map.height/2),
-      new THREE.Vector3(map.width/2, 0, map.height/2)
-    );
-    if (enemy.fireTimer <= 0 && distToPlayer < 40) {
-      enemyShoot(enemy, playerPos);
-      enemy.fireTimer = 2.5 + Math.random();
-    }
-    enemy.retreatTimer += dt;
-    if (enemy.retreatTimer > 4) {
-      enemy.retreatTimer = 0;
-      enemy.state = 'cover';
-    }
-  } else if (enemy.state === 'surrender') {
-    // Стоит на месте
-  }
 
-  // Поворот к игроку
-  enemy.mesh.lookAt(new THREE.Vector3(playerPos.x, epos.y, playerPos.z));
-}
-
-function moveToward(mesh, target, speed) {
-  const dir = target.clone().sub(mesh.position);
-  dir.y = 0;
-  if (dir.length() < 0.1) return;
-  dir.normalize();
-  mesh.position.addScaledVector(dir, speed);
-}
-
-function findNearestCover(pos) {
-  let nearest = null, minDist = Infinity;
-  coverObjects.forEach(c => {
-    const d = pos.distanceTo(c.position);
-    if (d < minDist) { minDist = d; nearest = c; }
+    // Face nearest enemy
+    if (enemies.length > 0) {
+      let nearE = enemies[0], nearD = Infinity;
+      enemies.forEach(e => {
+        const d = Math.sqrt((e.mesh.position.x-a.mesh.position.x)**2 + (e.mesh.position.z-a.mesh.position.z)**2);
+        if (d < nearD) { nearD = d; nearE = e; }
+      });
+      a.mesh.lookAt(new THREE.Vector3(nearE.mesh.position.x, a.mesh.position.y, nearE.mesh.position.z));
+    }
   });
-  return nearest;
 }
 
-function enemyShoot(enemy, targetPos) {
-  const from = enemy.mesh.position.clone();
-  from.y += 1.4;
-  // Небольшой разброс
-  const spread = 0.08;
-  const dir = targetPos.clone().add(new THREE.Vector3(
-    (Math.random()-0.5)*spread*10,
-    1.7,
-    (Math.random()-0.5)*spread*10
-  )).sub(from).normalize();
-  spawnBullet(from, dir, 'enemy');
+function updateEnemies(dt) {
+  const enemyCount = enemies.length;
+  const friendlyCount = allies.length + 1;
+
+  enemies.forEach(enemy => {
+    if (enemy.surrendered) return;
+    if (enemy.hp <= 0) return;
+
+    const pX = enemy.mesh.position.x - player.pos.x;
+    const pZ = enemy.mesh.position.z - player.pos.z;
+    const distToPlayer = Math.sqrt(pX*pX + pZ*pZ);
+
+    // AI state machine
+    if (enemy.hp < 20 && enemyCount < friendlyCount / 2) {
+      enemy.state = 'surrender';
+    } else if (enemy.hp < 40 && enemyCount < friendlyCount) {
+      enemy.state = 'retreat';
+    } else if (distToPlayer < 25 && enemy.state === 'advance') {
+      enemy.state = 'hold'; // found cover distance, stop and shoot
+    } else if (distToPlayer > 45 && enemy.state === 'hold') {
+      enemy.state = 'advance';
+    }
+
+    switch (enemy.state) {
+      case 'advance': {
+        if (distToPlayer > 15) {
+          enemy.mesh.position.x -= pX / distToPlayer * 4 * dt;
+          enemy.mesh.position.z -= pZ / distToPlayer * 4 * dt;
+        }
+        break;
+      }
+      case 'hold': {
+        // Stay and shoot — no movement
+        break;
+      }
+      case 'retreat': {
+        enemy.mesh.position.x += pX / distToPlayer * 3 * dt;
+        enemy.mesh.position.z += pZ / distToPlayer * 3 * dt;
+        break;
+      }
+      case 'surrender': {
+        if (!enemy.surrendered) {
+          enemy.surrendered = true;
+          enemy.mesh.rotation.x = Math.PI / 2; // lay down
+          showSurrenderModal(enemy);
+        }
+        return;
+      }
+    }
+
+    // Face player
+    enemy.mesh.lookAt(new THREE.Vector3(camera.position.x, enemy.mesh.position.y, camera.position.z));
+
+    // Enemy shoots
+    enemy.shootCooldown -= dt;
+    if (enemy.shootCooldown <= 0 && distToPlayer < 80) {
+      enemy.shootCooldown = 1.8 + Math.random() * 2;
+      const accuracy = distToPlayer < 30 ? 0.65 : 0.35;
+      if (Math.random() < accuracy) {
+        hp -= 5 + Math.random() * 12;
+        hp = Math.max(0, hp);
+        updateHUD();
+        // Hit flash
+        document.body.style.outline = '4px solid red';
+        setTimeout(() => { document.body.style.outline = 'none'; }, 150);
+        if (hp <= 0) gameOver(false);
+      }
+    }
+  });
 }
 
-function triggerSurrender(enemy) {
-  if (surrenderTimer) return;
-  document.getElementById('surrender-modal').style.display = 'block';
-  surrenderTimer = setTimeout(() => {
-    document.getElementById('surrender-modal').style.display = 'none';
-    surrenderTimer = null;
-  }, 8000);
+function showSurrenderModal(enemy) {
+  const info = document.getElementById('surrender-modal');
+  info.style.display = 'block';
+  surrenderPending = enemy;
+  setTimeout(() => { info.style.display = 'none'; }, 6000);
 }
 
 function acceptSurrender() {
-  document.getElementById('surrender-modal').style.display = 'none';
-  enemies.forEach(e => {
-    if (e.state === 'surrender' && e.alive) {
-      scene.remove(e.mesh);
-      e.alive = false;
-    }
-  });
-  addKillFeed('🏳 Противник сдался — принято');
-  checkWaveComplete();
-}
-
-// ---- ИИ СОЮЗНИКОВ ----
-function updateAllyAI(ally, dt) {
-  if (!ally.alive) return;
-  const apos = ally.mesh.position;
-  const playerPos = new THREE.Vector3(camera.position.x, 0, camera.position.z);
-
-  if (squadCommand === 'follow' || ally.state === 'follow') {
-    const dist = apos.distanceTo(playerPos);
-    if (dist > 4) {
-      moveToward(ally.mesh, playerPos, 4 * dt);
-    }
-  } else if (squadCommand === 'hold' && holdPosition) {
-    const hp = new THREE.Vector3(holdPosition.x, 0, holdPosition.z);
-    const dist = apos.distanceTo(hp);
-    if (dist > 2) moveToward(ally.mesh, hp, 3 * dt);
+  if (surrenderPending) {
+    scene.remove(surrenderPending.mesh);
+    enemies.splice(enemies.indexOf(surrenderPending), 1);
+    addKillfeed('Сдался', 'enemy', '#ffaa00');
+    surrenderPending = null;
+    document.getElementById('surrender-modal').style.display = 'none';
   }
-
-  // Стрелять по ближайшему врагу
-  ally.fireTimer -= dt;
-  if (ally.fireTimer <= 0) {
-    const target = findNearestEnemy(apos);
-    if (target) {
-      const dist = apos.distanceTo(target.mesh.position);
-      if (dist < 50) {
-        const from = apos.clone(); from.y += 1.4;
-        const to = target.mesh.position.clone(); to.y += 1.4;
-        const dir = to.sub(from).normalize();
-        spawnBullet(from, dir, 'ally');
-        ally.fireTimer = 1.2 + Math.random();
-      }
-    }
-  }
+  if (enemies.length === 0) victory();
 }
 
-function findNearestEnemy(pos) {
-  let nearest = null, minDist = Infinity;
-  enemies.forEach(e => {
-    if (!e.alive) return;
-    const d = pos.distanceTo(e.mesh.position);
-    if (d < minDist) { minDist = d; nearest = e; }
-  });
-  return nearest;
-}
-
-// ---- ОБНОВЛЕНИЕ ПУЛЬ ----
-function updateBullets(dt) {
-  const playerPos = new THREE.Vector3(camera.position.x, camera.position.y, camera.position.z);
-
-  bullets.forEach(b => {
-    if (!b.alive) return;
-    b.mesh.position.addScaledVector(b.dir, b.speed * dt);
-    b.traveled += b.speed * dt;
-    if (b.traveled > 200) { scene.remove(b.mesh); b.alive = false; return; }
-
-    // Попадание в врагов (пули игрока и союзников)
-    if (b.owner === 'player' || b.owner === 'ally') {
-      enemies.forEach(e => {
-        if (!e.alive) return;
-        if (b.mesh.position.distanceTo(e.mesh.position.clone().setY(1.2)) < 0.8) {
-          hitEnemy(e, b.owner === 'player' ? 25 : 15);
-          spawnBlood(b.mesh.position.clone());
-          scene.remove(b.mesh); b.alive = false;
-        }
-      });
-    }
-
-    // Попадание во врагов (пули врагов) — в игрока
-    if (b.owner === 'enemy') {
-      if (b.mesh.position.distanceTo(playerPos) < 1.2) {
-        playerHP -= 10;
-        playerHP = Math.max(0, playerHP);
-        updateHealthBar();
-        spawnHitEffect(playerPos.clone());
-        scene.remove(b.mesh); b.alive = false;
-        if (playerHP <= 0) gameOver();
-        return;
-      }
-      // В союзников
-      allies.forEach(a => {
-        if (!a.alive) return;
-        if (b.mesh.position.distanceTo(a.mesh.position.clone().setY(1.2)) < 0.8) {
-          a.hp -= 15;
-          spawnBlood(b.mesh.position.clone());
-          scene.remove(b.mesh); b.alive = false;
-          if (a.hp <= 0) { scene.remove(a.mesh); a.alive = false; addKillFeed('💀 Союзник выбыл'); }
-        }
-      });
-    }
-
-    // Земля
-    if (b.mesh.position.y < 0) { scene.remove(b.mesh); b.alive = false; }
-  });
-
-  bullets = bullets.filter(b => b.alive);
-}
-
-function hitEnemy(enemy, dmg) {
-  enemy.hp -= dmg;
-  if (enemy.hp <= 0) {
-    scene.remove(enemy.mesh);
-    enemy.alive = false;
-    addKillFeed('✅ Противник уничтожен');
-    checkWaveComplete();
-  } else {
-    // Отступить при попадании
-    if (enemy.state !== 'retreat' && Math.random() < 0.5) {
-      enemy.state = 'retreat';
-    }
-  }
-}
-
-function checkWaveComplete() {
-  const alive = enemies.filter(e => e.alive).length;
-  if (alive === 0) {
-    setTimeout(() => spawnWave(), 3000);
-    showWaveText('ВОЛНА ЗАВЕРШЕНА!');
-  }
-}
-
-// ---- ЧАСТИЦЫ КРОВИ ----
 function updateBlood(dt) {
   bloodParticles.forEach(p => {
-    if (!p.alive) return;
-    p.mesh.position.addScaledVector(p.vel, dt);
-    p.vel.y -= 9.8 * dt;
-    p.life -= dt;
-    if (p.life <= 0) { scene.remove(p.mesh); p.alive = false; }
+    p.mesh.position.x += p.vel.x;
+    p.mesh.position.y += p.vel.y;
+    p.mesh.position.z += p.vel.z;
+    p.vel.y -= 0.015;
+    p.life -= dt * 0.8;
+    p.mesh.material.opacity = Math.max(0, p.life);
   });
-  bloodParticles = bloodParticles.filter(p => p.alive);
-}
-
-// ---- ДВИЖЕНИЕ ИГРОКА ----
-function updatePlayer(dt) {
-  const speed = player.speed;
-  const fwd = new THREE.Vector3(-Math.sin(player.yaw), 0, -Math.cos(player.yaw));
-  const right = new THREE.Vector3(Math.cos(player.yaw), 0, -Math.sin(player.yaw));
-
-  if (keys['KeyW']) camera.position.addScaledVector(fwd, speed * dt);
-  if (keys['KeyS']) camera.position.addScaledVector(fwd, -speed * dt);
-  if (keys['KeyA']) camera.position.addScaledVector(right, -speed * dt);
-  if (keys['KeyD']) camera.position.addScaledVector(right, speed * dt);
-
-  // Граница карты
-  camera.position.x = Math.max(-map.width/2+2, Math.min(map.width/2-2, camera.position.x));
-  camera.position.z = Math.max(-map.height/2+2, Math.min(map.height/2-2, camera.position.z));
-  camera.position.y = 1.7;
-
-  // Поворот камеры
-  camera.rotation.order = 'YXZ';
-  camera.rotation.y = player.yaw;
-  camera.rotation.x = player.pitch;
-
-  // Перезарядка
-  if (isReloading) {
-    reloadTime -= dt;
-    if (reloadTime <= 0) {
-      const need = 30 - ammo;
-      const got = Math.min(need, ammoReserve);
-      ammo += got; ammoReserve -= got;
-      isReloading = false;
-      updateAmmoDisplay();
+  for (let i = bloodParticles.length-1; i >= 0; i--) {
+    if (bloodParticles[i].life <= 0) {
+      scene.remove(bloodParticles[i].mesh);
+      bloodParticles.splice(i, 1);
     }
   }
-
-  // Автоогонь при зажатой ЛКМ
-  if (keys['Mouse0']) shoot();
-  if (shootTimer > 0) shootTimer -= dt;
 }
 
-// ---- HUD ----
-function updateHealthBar() {
-  document.getElementById('health-fill').style.width = playerHP + '%';
-  const fill = document.getElementById('health-fill');
-  if (playerHP > 60) fill.style.background = '#4caf50';
-  else if (playerHP > 30) fill.style.background = '#FF9800';
-  else fill.style.background = '#e63946';
-}
-
-function updateAmmoDisplay() {
-  document.getElementById('ammo-count').textContent = ammo;
-}
-
-function addKillFeed(text) {
-  const feed = document.getElementById('kill-feed');
-  const div = document.createElement('div');
-  div.className = 'kill-entry';
-  div.textContent = text;
-  feed.appendChild(div);
-  if (feed.children.length > 6) feed.removeChild(feed.firstChild);
-  setTimeout(() => { if (div.parentNode) div.parentNode.removeChild(div); }, 4000);
-}
-
-// ---- МИНИМАПА ----
 function drawMinimap() {
   if (!minimapCtx) return;
-  const ctx = minimapCtx;
-  const W = 120, H = 120;
-  const scale = W / map.width;
-  ctx.clearRect(0, 0, W, H);
-  ctx.fillStyle = 'rgba(0,30,0,0.8)';
-  ctx.fillRect(0, 0, W, H);
+  const w = 120, h = 120;
+  minimapCtx.clearRect(0, 0, w, h);
+  minimapCtx.fillStyle = 'rgba(0,50,0,0.75)';
+  minimapCtx.fillRect(0, 0, w, h);
 
-  const toMap = (x, z) => ({
-    mx: (x + map.width/2) * scale,
-    mz: (z + map.height/2) * scale
-  });
+  const scale = w / MAP_SIZE;
+  const mx = (xv, zv) => ({ x: xv * scale + w/2, y: zv * scale + h/2 });
 
-  // Игрок
-  const pp = toMap(camera.position.x, camera.position.z);
-  ctx.fillStyle = '#fff';
-  ctx.beginPath(); ctx.arc(pp.mx, pp.mz, 3, 0, Math.PI*2); ctx.fill();
-
-  // Союзники
-  ctx.fillStyle = playerSide === 'ALPHA' ? '#2196F3' : '#e63946';
-  allies.forEach(a => {
-    if (!a.alive) return;
-    const p = toMap(a.mesh.position.x, a.mesh.position.z);
-    ctx.beginPath(); ctx.arc(p.mx, p.mz, 2, 0, Math.PI*2); ctx.fill();
-  });
-
-  // Враги
-  ctx.fillStyle = playerSide === 'ALPHA' ? '#e63946' : '#2196F3';
   enemies.forEach(e => {
-    if (!e.alive) return;
-    const dist = Math.hypot(e.mesh.position.x - camera.position.x, e.mesh.position.z - camera.position.z);
-    if (dist > 60) return; // Только видимые
-    const p = toMap(e.mesh.position.x, e.mesh.position.z);
-    ctx.beginPath(); ctx.arc(p.mx, p.mz, 2, 0, Math.PI*2); ctx.fill();
+    const p = mx(e.mesh.position.x, e.mesh.position.z);
+    minimapCtx.fillStyle = '#ff3333';
+    minimapCtx.beginPath();
+    minimapCtx.arc(p.x, p.y, 2, 0, Math.PI*2);
+    minimapCtx.fill();
   });
+  allies.forEach(a => {
+    const p = mx(a.mesh.position.x, a.mesh.position.z);
+    minimapCtx.fillStyle = '#00aaff';
+    minimapCtx.beginPath();
+    minimapCtx.arc(p.x, p.y, 2, 0, Math.PI*2);
+    minimapCtx.fill();
+  });
+  const pp = mx(camera.position.x, camera.position.z);
+  minimapCtx.fillStyle = '#ffff00';
+  minimapCtx.beginPath();
+  minimapCtx.arc(pp.x, pp.y, 3, 0, Math.PI*2);
+  minimapCtx.fill();
 
-  // Рамка
-  ctx.strokeStyle = '#555';
-  ctx.strokeRect(0, 0, W, H);
+  // Border
+  minimapCtx.strokeStyle = 'rgba(255,255,255,0.3)';
+  minimapCtx.strokeRect(0, 0, w, h);
 }
 
-// ---- КОНЕЦ ИГРЫ ----
-function gameOver() {
-  gameRunning = false;
-  document.exitPointerLock();
-  const el = document.getElementById('wave-info');
-  el.innerHTML = '💀 УБИТ<br><small style="font-size:1rem">Волна ' + waveNumber + '</small><br><button onclick="location.reload()" style="margin-top:16px;padding:10px 24px;font-size:1rem;cursor:pointer;border:1px solid #fff;background:transparent;color:#fff;border-radius:4px">Играть снова</button>';
-  el.style.opacity = 1;
+function victory() {
+  gameActive = false;
+  showGameOver(true);
+}
+function gameOver(win) {
+  gameActive = false;
+  showGameOver(win);
 }
 
-// ---- ГЛАВНЫЙ ЦИКЛ ----
-function animate() {
-  if (!gameRunning) return;
+function showGameOver(win) {
+  const msg = win ? '&#10003; ПОБЕДА!' : 'ПОТЕРИ... МИССИЯ ПРОВАЛЕНА';
+  const over = document.createElement('div');
+  over.style.cssText = 'position:fixed;top:0;left:0;width:100vw;height:100vh;background:rgba(0,0,0,0.85);display:flex;flex-direction:column;align-items:center;justify-content:center;color:#fff;z-index:999;font-family:Courier New';
+  over.innerHTML = `
+    <h2 style="font-size:50px;color:${win ? '#00ff66' : '#ff3333'};margin-bottom:20px">${msg}</h2>
+    <p>Убито вами: <strong>${kills}</strong> &nbsp;&#183;&nbsp; Убито союзниками: <strong>${allyKills}</strong></p>
+    <button onclick="location.reload()" style="margin-top:20px;padding:14px 40px;font-size:18px;background:transparent;border:2px solid #fff;color:#fff;cursor:pointer;font-family:Courier New;letter-spacing:4px">НОВАЯ ИГРА</button>
+  `;
+  document.body.appendChild(over);
+}
+
+function showStats() {
+  const existing = document.getElementById('stats-popup');
+  if (existing) { existing.remove(); return; }
+  const m = document.createElement('div');
+  m.id = 'stats-popup';
+  m.style.cssText = 'position:fixed;top:30%;left:50%;transform:translateX(-50%);background:rgba(0,0,0,0.85);padding:24px;color:#fff;font-family:Courier New;border:1px solid #555;z-index:999;';
+  m.innerHTML = `
+    <div>&#127942; Убито вами: <strong>${kills}</strong></div>
+    <div>&#128100; Убито союзниками: <strong>${allyKills}</strong></div>
+    <div>&#128312; Осталось врагов: <strong>${enemies.length}</strong></div>
+    <div>&#128100; Союзников живо: <strong>${allies.length}</strong></div>
+    <div>&#10084; HP: <strong>${hp}</strong>/${maxHp}</div>
+    <div>&#128165; Патроны: <strong>${ammo}</strong>+${reserve}</div>
+    <div style="margin-top:10px;color:#888;font-size:11px">Tab — закрыть</div>
+  `;
+  document.body.appendChild(m);
+}
+
+let lastTime = 0;
+function animate(time = 0) {
+  if (!gameActive) return;
   requestAnimationFrame(animate);
-  const dt = Math.min(clock.getDelta(), 0.05);
+  const dt = Math.min((time - lastTime) / 1000, 0.05);
+  lastTime = time;
 
-  updatePlayer(dt);
-
-  const playerPos = new THREE.Vector3(camera.position.x, 0, camera.position.z);
-  const aliveAllies = allies.filter(a => a.alive);
-
-  enemies.forEach(e => updateEnemyAI(e, dt, aliveAllies, playerPos));
-  allies.forEach(a => updateAllyAI(a, dt));
-  updateBullets(dt);
+  movePlayer(dt);
+  updateAllies(dt);
+  updateEnemies(dt);
   updateBlood(dt);
   drawMinimap();
 
